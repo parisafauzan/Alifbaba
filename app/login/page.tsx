@@ -1,23 +1,31 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/components/providers/auth-provider";
+import { getSession } from "@/lib/session";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
-import { Eye, EyeOff, Loader2, Lock, ArrowLeft, User } from "lucide-react";
+import { Eye, EyeOff, Loader2, Lock, ArrowLeft, User, ShieldCheck } from "lucide-react";
 
-export default function LoginPage() {
+function LoginPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const redirectTo = searchParams.get("redirect") || "/learn";
+  const oidcError = searchParams.get("oidc_error");
   const { signIn, session, profile } = useAuth();
 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    if (oidcError) {
+      toast.error(`Login OIDC dibatalkan atau gagal (${oidcError})`);
+    }
+  }, [oidcError]);
 
   // If already logged in, redirect based on role
   if (session && profile) {
@@ -52,18 +60,8 @@ export default function LoginPage() {
 
       toast.success(`Selamat datang, ${username}! 👋`);
 
-      // Wait a moment for session to be set then redirect based on role
-      // Need to get the profile from signIn result to determine role
-      const supabase = (await import("@/lib/supabase/client")).createClient();
-      const { data: profileData } = await supabase
-        .from("profiles")
-        .select("role")
-        .eq("username", username.toLowerCase().trim())
-        .single();
-      
-      type ProfileRole = { role: "student" | "teacher" | "superadmin" };
-      const profile = profileData as ProfileRole | null;
-      const role = profile?.role || "student";
+      const currentSession = getSession();
+      const role = currentSession?.role || "student";
       let targetUrl = "/learn";
       if (role === "superadmin") {
         targetUrl = "/admin";
@@ -203,6 +201,17 @@ export default function LoginPage() {
             <div className="flex-1 h-px bg-neutral-200" />
           </div>
 
+          {/* OAuth 2.0 + OpenID Connect SSO Option */}
+          <div className="mb-6">
+            <a
+              href={`/api/auth/oidc/login?redirect=${encodeURIComponent(redirectTo)}`}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl border-2 border-emerald-200 bg-emerald-50/60 hover:bg-emerald-100/70 text-emerald-800 font-semibold text-sm transition"
+            >
+              <ShieldCheck className="h-4 w-4 text-emerald-600" />
+              Masuk dengan OAuth 2.0 / OIDC SSO
+            </a>
+          </div>
+
           {/* Register Link */}
           <div className="text-center">
             <p className="text-neutral-600">
@@ -233,5 +242,19 @@ export default function LoginPage() {
         </p>
       </footer>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center">
+          <Loader2 className="h-8 w-8 animate-spin text-emerald-500" />
+        </div>
+      }
+    >
+      <LoginPageContent />
+    </Suspense>
   );
 }

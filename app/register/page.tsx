@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { createClient } from "@/lib/supabase/client";
 import { setSession, type SessionData } from "@/lib/session";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
@@ -19,7 +18,7 @@ import {
 
 export default function RegisterPage() {
   const [username, setUsername] = useState("");
-  const [email, setEmail] = useState("");
+  const [email] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [teacherCode, setTeacherCode] = useState("");
@@ -53,94 +52,25 @@ export default function RegisterPage() {
     setIsLoading(true);
 
     try {
-      const supabase = createClient();
-
-      // Check if username already exists
-      const { data: existingUser } = await supabase
-        .from("profiles")
-        .select("id")
-        .eq("username", username.toLowerCase().trim())
-        .single();
-
-      if (existingUser) {
-        toast.error("Username sudah digunakan. Pilih yang lain.");
-        setIsLoading(false);
-        return;
-      }
-
-      // Find teacher by referral code (last 4 characters of teacher's ID)
-      let teacherId: string | null = null;
-      if (teacherCode.trim()) {
-        const { data: teachers } = await supabase
-          .from("profiles")
-          .select("id")
-          .eq("role", "teacher");
-        
-        type TeacherData = { id: string };
-        const typedTeachers = teachers as TeacherData[] | null;
-        
-        if (typedTeachers && typedTeachers.length > 0) {
-          const matchedTeacher = typedTeachers.find(
-            (t) => t.id.slice(-4).toUpperCase() === teacherCode.trim().toUpperCase()
-          );
-          if (matchedTeacher) {
-            teacherId = matchedTeacher.id;
-          } else {
-            toast.error("Kode guru tidak ditemukan. Periksa kembali kode yang dimasukkan.");
-            setIsLoading(false);
-            return;
-          }
-        }
-      }
-
-      // Generate new user ID
-      const newUserId = crypto.randomUUID();
-
-      // Insert new profile (password stored directly, suitable for learning app)
-      const { error: profileError } = await (supabase
-        .from("profiles") as ReturnType<typeof supabase.from>)
-        .insert({
-          id: newUserId,
-          username: username.toLowerCase().trim(),
-          password: password,
+      const res = await fetch("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username,
           email: email || null,
-          role: "student",
-          teacher_id: teacherId,
-          is_active: true,
-        });
+          password,
+          teacherCode: teacherCode.trim(),
+        }),
+      });
 
-      if (profileError) {
-        console.error("Registration error:", profileError);
-        toast.error("Gagal membuat akun. Coba lagi.");
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.error || "Gagal membuat akun. Coba lagi.");
         setIsLoading(false);
         return;
       }
 
-      // Create user_progress entry (without last_active_date so daily reward shows)
-      const { error: progressError } = await (supabase
-        .from("user_progress") as ReturnType<typeof supabase.from>)
-        .insert({
-          user_id: newUserId,
-          name: username.toLowerCase().trim(),
-          hearts: 5,
-          xp: 0,
-          points: 100,
-          streak: 0,
-        });
-
-      if (progressError) {
-        console.error("Progress error:", progressError);
-        // Continue anyway - profile was created
-      }
-
-      // Set session
-      const sessionData: SessionData = {
-        userId: newUserId,
-        username: username.toLowerCase().trim(),
-        role: "student",
-        email: email || null,
-      };
-      setSession(sessionData);
+      setSession(data.session as SessionData);
 
       // Clear daily claim key so streak modal shows on first login
       try {
@@ -150,8 +80,7 @@ export default function RegisterPage() {
       }
 
       toast.success(`Selamat datang di AlifBaBa, ${username}! 🎉`);
-      
-      // Redirect to learn page
+
       setTimeout(() => {
         window.location.href = "/learn";
       }, 100);

@@ -1,42 +1,39 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { parseSessionFromCookie } from "@/lib/session";
+import {
+  SESSION_COOKIE_NAME,
+  unsealSessionToken,
+} from "@/lib/security/session-token";
+import { ROUTE_PERMISSIONS } from "@/lib/security/rbac";
+import { authorizeAccess } from "@/lib/security/policy";
 
 export async function updateSession(request: NextRequest) {
   const response = NextResponse.next({ request });
+  const pathname = request.nextUrl.pathname;
 
-  // Get session from cookie
-  const cookieHeader = request.headers.get("cookie") || "";
-  const session = parseSessionFromCookie(cookieHeader);
+  // Decrypt & verify AES-256-GCM HttpOnly session cookie (Edge-compatible)
+  const sessionToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const session = await unsealSessionToken(sessionToken);
 
-  // Protected routes - redirect to login if not authenticated
-  const protectedPaths = [
-    "/learn",
-    "/hijaiyah",
-    "/stories",
-    "/hadith",
-    "/iqro",
-    "/quests",
-    "/shop",
-    "/leaderboard",
-    "/account",
-    "/dashboard",
-    "/admin",
-  ];
-
-  const isProtectedPath = protectedPaths.some((path) =>
-    request.nextUrl.pathname.startsWith(path)
+  // Match protected routes from centralized RBAC route policy
+  const matchedRoute = ROUTE_PERMISSIONS.find((r) =>
+    pathname.startsWith(r.prefix)
   );
 
-  // If not logged in and trying to access protected route, redirect to login
-  if (isProtectedPath && !session) {
+  // 1. Unauthenticated access to protected routes -> redirect to /login
+  if (matchedRoute && !session) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
-    url.searchParams.set("redirect", request.nextUrl.pathname);
-    return NextResponse.redirect(url);
+    url.searchParams.set("redirect", pathname);
+    const redirectRes = NextResponse.redirect(url);
+    if (sessionToken) {
+      // Clear invalid/tampered/expired session cookie
+      redirectRes.cookies.delete(SESSION_COOKIE_NAME);
+    }
+    return redirectRes;
   }
 
-  // If logged in and tries to access login/register, redirect to appropriate page
-  if (session && (request.nextUrl.pathname === "/login" || request.nextUrl.pathname === "/register")) {
+  // 2. Authenticated user accessing /login or /register -> redirect by role
+  if (session && (pathname === "/login" || pathname === "/register")) {
     const url = request.nextUrl.clone();
     if (session.role === "superadmin") {
       url.pathname = "/admin";
@@ -48,20 +45,26 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  // Admin route is only for superadmin
-  if (request.nextUrl.pathname.startsWith("/admin") && session) {
-    if (session.role !== "superadmin") {
-      const url = request.nextUrl.clone();
-      url.pathname = session.role === "teacher" ? "/dashboard" : "/learn";
-      return NextResponse.redirect(url);
-    }
-  }
+  // 3. Enforce RBAC + ABAC policy on matched route
+  if (matchedRoute && session) {
+    const authz = authorizeAccess(
+      session,
+      matchedRoute.permission,
+      { type: "route", ownerId: session.userId },
+      { method: request.method }
+    );
 
-  // Dashboard is only for teachers
-  if (request.nextUrl.pathname.startsWith("/dashboard") && session) {
-    if (session.role !== "teacher") {
+    if (!authz.allowed) {
       const url = request.nextUrl.clone();
-      url.pathname = session.role === "superadmin" ? "/admin" : "/learn";
+      if (!session.isActive) {
+        url.pathname = "/login";
+      } else if (session.role === "superadmin") {
+        url.pathname = "/admin";
+      } else if (session.role === "teacher") {
+        url.pathname = "/dashboard";
+      } else {
+        url.pathname = "/learn";
+      }
       return NextResponse.redirect(url);
     }
   }

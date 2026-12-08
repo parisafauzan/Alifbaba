@@ -1,8 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
-import { getSession, setSession, clearSession, type SessionData } from "@/lib/session";
+import { setSession, clearSession, type SessionData } from "@/lib/session";
 import type { Profile } from "@/types/supabase";
 import { useUserProgress } from "@/store/use-user-progress";
 import { useLessonProgress } from "@/store/use-lesson-progress";
@@ -30,36 +29,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  const supabase = createClient();
-  
-  // Get store actions
   const loadUserProgress = useUserProgress((state) => state.loadFromSupabase);
   const resetUserProgress = useUserProgress((state) => state.resetStore);
   const loadLessonProgress = useLessonProgress((state) => state.loadFromSupabase);
   const resetLessonProgress = useLessonProgress((state) => state.resetStore);
 
-  // Fetch profile from database
-  const fetchProfile = async (userId: string): Promise<Profile | null> => {
-    try {
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("*")
-        .eq("id", userId)
-        .single();
-
-      if (error) {
-        console.error("Error fetching profile:", error);
-        return null;
-      }
-
-      return data as Profile;
-    } catch (err) {
-      console.error("Exception fetching profile:", err);
-      return null;
-    }
-  };
-
-  // Load progress data from Supabase
   const loadProgressData = async (userId: string) => {
     try {
       await Promise.all([
@@ -71,44 +45,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // Refresh profile
   const refreshProfile = async () => {
-    if (session) {
-      const profileData = await fetchProfile(session.userId);
-      setProfile(profileData);
+    try {
+      const res = await fetch("/api/auth/me", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.session && data.profile) {
+        setSession(data.session);
+        setSessionState(data.session);
+        setProfile(data.profile as Profile);
+      }
+    } catch (error) {
+      console.error("Exception refreshing profile:", error);
     }
   };
 
-  // Sign in - check username and password from profiles table
-  const signIn = async (username: string, password: string): Promise<{ success: boolean; error?: string }> => {
+  // Sign in via server API (verifies scrypt/legacy password + sets AES-256-GCM HttpOnly cookie + logs Audit Trail)
+  const signIn = async (
+    username: string,
+    password: string
+  ): Promise<{ success: boolean; error?: string }> => {
     try {
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("*")
-        .eq("username", username.toLowerCase().trim())
-        .eq("password", password)
-        .eq("is_active", true)
-        .single();
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
 
-      if (error || !data) {
-        return { success: false, error: "Username atau password salah" };
+      const data = await res.json();
+
+      if (!res.ok || !data.success) {
+        return {
+          success: false,
+          error: data.error || "Username atau password salah",
+        };
       }
 
-      const profileData = data as Profile;
-
-      // Create session
-      const sessionData: SessionData = {
-        userId: profileData.id,
-        username: profileData.username,
-        role: profileData.role,
-        email: profileData.email,
-      };
+      const sessionData = data.session as SessionData;
+      const profileData = data.profile as Profile;
 
       setSession(sessionData);
       setSessionState(sessionData);
       setProfile(profileData);
 
-      // Load progress data from Supabase
       await loadProgressData(profileData.id);
 
       return { success: true };
@@ -118,46 +97,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // Sign out
-  const signOut = () => {
+  const signOut = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Ignore network errors on logout
+    }
     clearSession();
     setSessionState(null);
     setProfile(null);
-    // Reset stores
     resetUserProgress();
     resetLessonProgress();
     window.location.replace("/");
   };
 
-  // Initialize session on mount
   useEffect(() => {
     const initSession = async () => {
       setIsLoading(true);
 
       try {
-        const existingSession = getSession();
-
-        if (existingSession) {
-          setSessionState(existingSession);
-          // Fetch fresh profile data
-          const profileData = await fetchProfile(existingSession.userId);
-          if (profileData) {
+        const res = await fetch("/api/auth/me", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.session && data.profile) {
+            const sessionData = data.session as SessionData;
+            const profileData = data.profile as Profile;
+            setSession(sessionData);
+            setSessionState(sessionData);
             setProfile(profileData);
-            // Update session if role changed
-            if (profileData.role !== existingSession.role) {
-              const updatedSession: SessionData = {
-                ...existingSession,
-                role: profileData.role,
-              };
-              setSession(updatedSession);
-              setSessionState(updatedSession);
-            }
-            // Load progress data from Supabase
-            await loadProgressData(existingSession.userId);
+            await loadProgressData(sessionData.userId);
           } else {
-            // Profile not found, clear session
             clearSession();
             setSessionState(null);
+            setProfile(null);
             resetUserProgress();
             resetLessonProgress();
           }
@@ -170,7 +142,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     initSession();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (

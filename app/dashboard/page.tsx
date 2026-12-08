@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/components/providers/auth-provider";
-import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { toast } from "sonner";
@@ -63,150 +62,19 @@ export default function DashboardPage() {
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
   const [showExportMenu, setShowExportMenu] = useState(false);
 
-  const supabase = createClient();
-
-  // Fetch students data
+  // Fetch students data via ABAC-enforced server API
   const fetchStudents = async () => {
     if (!session) return;
 
     setIsLoading(true);
     try {
-      // Get students linked to this teacher
-      const { data: studentProfiles, error: profileError } = await supabase
-        .from("profiles")
-        .select("id, username, email")
-        .eq("teacher_id", session.userId)
-        .eq("role", "student");
-
-      if (profileError) throw profileError;
-
-      // Type assertion for profile data
-      type ProfileRow = { id: string; username: string; email: string };
-      const profiles = (studentProfiles || []) as ProfileRow[];
-
-      if (profiles.length === 0) {
-        setStudents([]);
-        setFilteredStudents([]);
-        setIsLoading(false);
-        return;
+      const res = await fetch("/api/teacher/students", { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal memuat data siswa");
       }
 
-      // Get progress for each student
-      const studentIds = profiles.map((s) => s.id);
-
-      // Fetch user progress
-      const { data: progressData } = await supabase
-        .from("user_progress")
-        .select("*")
-        .in("user_id", studentIds);
-
-      // Type assertion for progress data
-      type ProgressRow = {
-        user_id: string;
-        xp: number;
-        streak: number;
-        last_login_date: string | null;
-      };
-      const progress = (progressData || []) as ProgressRow[];
-
-      // Fetch hijaiyah progress
-      const { data: hijaiyahData } = await supabase
-        .from("hijaiyah_progress")
-        .select("user_id, completed, score")
-        .in("user_id", studentIds);
-
-      type HijaiyahRow = { user_id: string; completed: boolean; score: number };
-      const hijaiyah = (hijaiyahData || []) as HijaiyahRow[];
-
-      // Fetch story progress
-      const { data: storyData } = await supabase
-        .from("story_progress")
-        .select("user_id, completed, quiz_score")
-        .in("user_id", studentIds);
-
-      type StoryRow = {
-        user_id: string;
-        completed: boolean;
-        quiz_score: number;
-      };
-      const stories = (storyData || []) as StoryRow[];
-
-      // Fetch hadith progress
-      const { data: hadithData } = await supabase
-        .from("hadith_progress")
-        .select("user_id, completed, quiz_score")
-        .in("user_id", studentIds);
-
-      type HadithRow = {
-        user_id: string;
-        completed: boolean;
-        quiz_score: number;
-      };
-      const hadiths = (hadithData || []) as HadithRow[];
-
-      // Fetch iqro progress
-      const { data: iqroData } = await supabase
-        .from("iqro_progress")
-        .select("user_id, completed")
-        .in("user_id", studentIds);
-
-      type IqroRow = { user_id: string; completed: boolean };
-      const iqros = (iqroData || []) as IqroRow[];
-
-      // Aggregate data per student
-      const aggregatedStudents: StudentData[] = profiles.map((student) => {
-        const studentProgress = progress.find((p) => p.user_id === student.id);
-
-        const studentHijaiyah = hijaiyah.filter(
-          (h) => h.user_id === student.id
-        );
-        const hijaiyahCompleted = studentHijaiyah.filter(
-          (h) => h.completed
-        ).length;
-        const hijaiyahAvgScore =
-          studentHijaiyah.length > 0
-            ? studentHijaiyah.reduce((sum, h) => sum + (h.score || 0), 0) /
-              studentHijaiyah.length
-            : 0;
-
-        const studentStories = stories.filter((s) => s.user_id === student.id);
-        const storiesCompleted = studentStories.filter(
-          (s) => s.completed
-        ).length;
-        const storiesAvgScore =
-          studentStories.length > 0
-            ? studentStories.reduce((sum, s) => sum + (s.quiz_score || 0), 0) /
-              studentStories.length
-            : 0;
-
-        const studentHadith = hadiths.filter((h) => h.user_id === student.id);
-        const hadithCompleted = studentHadith.filter((h) => h.completed).length;
-        const hadithAvgScore =
-          studentHadith.length > 0
-            ? studentHadith.reduce((sum, h) => sum + (h.quiz_score || 0), 0) /
-              studentHadith.length
-            : 0;
-
-        const studentIqro = iqros.filter((i) => i.user_id === student.id);
-        const iqroCompleted = studentIqro.filter((i) => i.completed).length;
-
-        return {
-          student_id: student.id,
-          student_name: student.username,
-          student_email: student.email,
-          total_xp: studentProgress?.xp || 0,
-          current_streak: studentProgress?.streak || 0,
-          hijaiyah_completed: hijaiyahCompleted,
-          hijaiyah_avg_score: Math.round(hijaiyahAvgScore),
-          stories_completed: storiesCompleted,
-          stories_avg_score: Math.round(storiesAvgScore),
-          hadith_completed: hadithCompleted,
-          hadith_avg_score: Math.round(hadithAvgScore),
-          iqro_completed: iqroCompleted,
-          last_active: studentProgress?.last_login_date || null,
-        };
-      });
-
+      const aggregatedStudents = (data.students || []) as StudentData[];
       setStudents(aggregatedStudents);
       setFilteredStudents(aggregatedStudents);
     } catch (error) {
@@ -289,6 +157,15 @@ export default function DashboardPage() {
       data,
       `Progress_Siswa_${new Date().toISOString().split("T")[0]}.xlsx`
     );
+    fetch("/api/audit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "REPORT_EXPORT_EXCEL",
+        resourceType: "report",
+        details: { studentCount: filteredStudents.length },
+      }),
+    }).catch(() => {});
     toast.success("File Excel berhasil diunduh!");
     setShowExportMenu(false);
   };
@@ -338,6 +215,15 @@ export default function DashboardPage() {
     });
 
     doc.save(`Progress_Siswa_${new Date().toISOString().split("T")[0]}.pdf`);
+    fetch("/api/audit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "REPORT_EXPORT_PDF",
+        resourceType: "report",
+        details: { studentCount: filteredStudents.length },
+      }),
+    }).catch(() => {});
     toast.success("File PDF berhasil diunduh!");
     setShowExportMenu(false);
   };

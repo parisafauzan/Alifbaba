@@ -57,6 +57,17 @@ const ShopPage = () => {
       const success = await spendPoints(item.price);
       
       if (success) {
+        fetch("/api/audit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "SHOP_PURCHASE",
+            resourceType: "shop_item",
+            resourceId: item.id,
+            details: { itemName: item.name, itemType: item.type, price: item.price },
+          }),
+        }).catch(() => {});
+
         // Apply item effect
         if (item.type === "HEARTS_REFILL") {
           // Always give full 5 hearts

@@ -2,8 +2,8 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/components/providers/auth-provider";
+import { SecurityCenter } from "@/components/admin/security-center";
 import { toast } from "sonner";
 import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
@@ -86,9 +86,10 @@ import {
   FileSpreadsheet,
   FileText,
   ChevronDown,
+  ShieldAlert,
 } from "lucide-react";
 
-type TabType = "users" | "teachers" | "students" | "progress";
+type TabType = "users" | "teachers" | "students" | "progress" | "security";
 
 interface UserData {
   id: string;
@@ -149,9 +150,7 @@ export default function AdminPage() {
     is_active: true,
   });
 
-  const supabase = createClient();
-
-  // Fetch all data
+  // Fetch all data via RBAC/ABAC-enforced server API
   const fetchData = useCallback(
     async (showRefreshToast = false) => {
       if (!profile || profile.role !== "superadmin") return;
@@ -163,90 +162,18 @@ export default function AdminPage() {
       }
 
       try {
-        // Fetch all users
-        const { data: usersData, error: usersError } = await supabase
-          .from("profiles")
-          .select("*")
-          .order("role")
-          .order("username");
+        const res = await fetch("/api/admin/users", { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Gagal memuat data");
+        }
 
-        if (usersError) throw usersError;
+        const loadedUsers = (data.users || []) as UserData[];
+        const loadedProgress = (data.progress || []) as ProgressData[];
 
-        type UserRow = {
-          id: string;
-          username: string;
-          email: string | null;
-          role: string;
-          teacher_id: string | null;
-          is_active: boolean;
-          created_at: string;
-        };
-        const typedUsers = (usersData || []) as UserRow[];
-
-        // Map teacher names (using username as display name)
-        const usersWithTeacher = typedUsers.map((u) => {
-          const teacher = typedUsers.find((t) => t.id === u.teacher_id);
-          return { ...u, teacher_name: teacher?.username || null };
-        }) as UserData[];
-
-        setUsers(usersWithTeacher);
-        setTeachers(usersWithTeacher.filter((u) => u.role === "teacher"));
-
-        // Fetch progress
-        const { data: progressData } = await supabase
-          .from("user_progress")
-          .select("*");
-
-        type ProgressRow = {
-          id: string;
-          user_id: string;
-          name: string | null;
-          xp: number;
-          hearts: number;
-          points: number;
-          streak: number;
-        };
-        const typedProgress = (progressData || []) as ProgressRow[];
-
-        const progressPromises = typedProgress.map(async (p) => {
-          const student = usersWithTeacher.find((u) => u.id === p.user_id);
-          // Use name from user_progress, fallback to profile username
-          const displayName = p.name || student?.username || "Unknown";
-          const [hijaiyah, stories, hadith, iqro] = await Promise.all([
-            supabase
-              .from("hijaiyah_progress")
-              .select("id", { count: "exact" })
-              .eq("user_id", p.user_id)
-              .eq("completed", true),
-            supabase
-              .from("story_progress")
-              .select("id", { count: "exact" })
-              .eq("user_id", p.user_id)
-              .eq("completed", true),
-            supabase
-              .from("hadith_progress")
-              .select("id", { count: "exact" })
-              .eq("user_id", p.user_id)
-              .eq("completed", true),
-            supabase
-              .from("iqro_progress")
-              .select("id", { count: "exact" })
-              .eq("user_id", p.user_id)
-              .eq("completed", true),
-          ]);
-
-          return {
-            ...p,
-            student_name: displayName,
-            hijaiyah_completed: hijaiyah.count || 0,
-            stories_completed: stories.count || 0,
-            hadith_completed: hadith.count || 0,
-            iqro_completed: iqro.count || 0,
-          };
-        });
-
-        const progressWithDetails = await Promise.all(progressPromises);
-        setProgress(progressWithDetails as ProgressData[]);
+        setUsers(loadedUsers);
+        setTeachers(loadedUsers.filter((u) => u.role === "teacher"));
+        setProgress(loadedProgress);
 
         if (showRefreshToast) {
           toast.success("Data berhasil diperbarui");
@@ -259,7 +186,7 @@ export default function AdminPage() {
         setIsRefreshing(false);
       }
     },
-    [profile, supabase]
+    [profile]
   );
 
   // Check authorization
@@ -276,7 +203,7 @@ export default function AdminPage() {
     }
   }, [profile, fetchData]);
 
-  // Create user
+  // Create user via server API (scrypt password hashing + RBAC/ABAC + Audit Trail)
   const handleCreateUser = async () => {
     if (!formData.username || !formData.password) {
       toast.error("Username dan password wajib diisi");
@@ -291,51 +218,22 @@ export default function AdminPage() {
     setIsCreating(true);
 
     try {
-      // Check if username already exists
-      const { data: existingUser } = await supabase
-        .from("profiles")
-        .select("id")
-        .eq("username", formData.username.toLowerCase().trim())
-        .single();
-
-      if (existingUser) {
-        toast.error("Username sudah digunakan");
-        setIsCreating(false);
-        return;
-      }
-
-      // Generate UUID for new user
-      const newUserId = crypto.randomUUID();
-
-      // Insert new profile using type assertion to avoid strict typing issues
-      const { error: profileError } = await (supabase
-        .from("profiles") as ReturnType<typeof supabase.from>)
-        .insert({
-          id: newUserId,
-          username: formData.username.toLowerCase().trim(),
+      const res = await fetch("/api/admin/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: formData.username,
           password: formData.password,
           email: formData.email || null,
           role: formData.role,
-          teacher_id: formData.role === "student" && formData.teacher_id ? formData.teacher_id : null,
+          teacher_id: formData.teacher_id || null,
           is_active: formData.is_active,
-        });
+        }),
+      });
 
-      if (profileError) throw profileError;
-
-      // Create user_progress entry (without last_active_date so daily reward shows on first login)
-      const { error: progressError } = await (supabase
-        .from("user_progress") as ReturnType<typeof supabase.from>)
-        .insert({
-          user_id: newUserId,
-          name: formData.username,
-          hearts: 5,
-          xp: 0,
-          points: 100,
-          streak: 0,
-        });
-
-      if (progressError) {
-        console.error("Error creating progress:", progressError);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal membuat user");
       }
 
       toast.success(`User ${formData.username} berhasil dibuat!`);
@@ -351,38 +249,29 @@ export default function AdminPage() {
     }
   };
 
-  // Update user
+  // Update user via server API
   const handleUpdateUser = async () => {
     if (!selectedUser) return;
     setIsUpdating(true);
 
     try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const updateData: any = {
-        email: formData.email || null,
-        is_active: formData.is_active,
-        role: formData.role,
-      };
+      const res = await fetch("/api/admin/users", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: selectedUser.id,
+          email: formData.email || null,
+          is_active: formData.is_active,
+          role: formData.role,
+          password: formData.password || "",
+          teacher_id: formData.teacher_id || null,
+        }),
+      });
 
-      // Update password if provided
-      if (formData.password) {
-        updateData.password = formData.password;
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal memperbarui user");
       }
-
-      // Handle teacher_id based on role
-      if (formData.role === "student" && formData.teacher_id) {
-        updateData.teacher_id = formData.teacher_id;
-      } else {
-        updateData.teacher_id = null;
-      }
-
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const { error } = await (supabase as any)
-        .from("profiles")
-        .update(updateData)
-        .eq("id", selectedUser.id);
-
-      if (error) throw error;
 
       toast.success(`User ${selectedUser.username} berhasil diperbarui!`);
       setShowEditModal(false);
@@ -398,18 +287,19 @@ export default function AdminPage() {
     }
   };
 
-  // Delete user
+  // Delete user via server API (includes ABAC self-delete guard)
   const handleDeleteUser = async () => {
     if (!selectedUser) return;
     setIsDeleting(true);
 
     try {
-      const { error } = await supabase
-        .from("profiles")
-        .delete()
-        .eq("id", selectedUser.id);
-
-      if (error) throw error;
+      const res = await fetch(`/api/admin/users?id=${encodeURIComponent(selectedUser.id)}`, {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal menghapus user");
+      }
 
       toast.success(`User ${selectedUser.username} berhasil dihapus!`);
       setShowDeleteModal(false);
@@ -470,6 +360,15 @@ export default function AdminPage() {
       blob,
       `alifbaba_${activeTab}_${new Date().toISOString().split("T")[0]}.xlsx`
     );
+    fetch("/api/audit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "ADMIN_REPORT_EXPORT_EXCEL",
+        resourceType: "report",
+        details: { tab: activeTab, count: dataToExport.length },
+      }),
+    }).catch(() => {});
     toast.success("Data berhasil diexport ke Excel");
   };
 
@@ -536,6 +435,15 @@ export default function AdminPage() {
     doc.save(
       `alifbaba_${activeTab}_${new Date().toISOString().split("T")[0]}.pdf`
     );
+    fetch("/api/audit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "ADMIN_REPORT_EXPORT_PDF",
+        resourceType: "report",
+        details: { tab: activeTab, count: dataToExport.length },
+      }),
+    }).catch(() => {});
     toast.success("Data berhasil diexport ke PDF");
   };
 
@@ -762,7 +670,7 @@ export default function AdminPage() {
             >
               <div className="p-4 pb-0">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                  <TabsList className="grid grid-cols-4 w-full sm:w-auto">
+                  <TabsList className="grid grid-cols-5 w-full sm:w-auto">
                     <TabsTrigger value="users" className="gap-1.5">
                       <Users className="h-4 w-4" />
                       <span className="hidden sm:inline">Users</span>
@@ -779,11 +687,19 @@ export default function AdminPage() {
                       <Eye className="h-4 w-4" />
                       <span className="hidden sm:inline">Progress</span>
                     </TabsTrigger>
+                    <TabsTrigger value="security" className="gap-1.5">
+                      <ShieldAlert className="h-4 w-4" />
+                      <span className="hidden sm:inline">Keamanan & Audit</span>
+                    </TabsTrigger>
                   </TabsList>
                 </div>
               </div>
 
               <div className="p-4">
+                {activeTab === "security" ? (
+                  <SecurityCenter />
+                ) : (
+                  <>
                 {/* Toolbar */}
                 <div className="flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between mb-4">
                   <div className="relative flex-1 max-w-md">
@@ -893,6 +809,8 @@ export default function AdminPage() {
                 <div className="mt-4 pt-4 border-t text-sm text-muted-foreground">
                   Menampilkan {getCurrentData().length} data
                 </div>
+                  </>
+                )}
               </div>
             </Tabs>
           </Card>

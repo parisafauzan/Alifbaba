@@ -1,25 +1,13 @@
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
-import { cookies } from "next/headers";
+import { getServerSession } from "@/lib/security/server-auth";
 
 // Force dynamic rendering (skip static generation at build time)
 export const dynamic = "force-dynamic";
 
-// Parse session from cookie
-function parseSessionFromCookie(cookieStore: { get: (name: string) => { value: string } | undefined }) {
-  try {
-    const sessionCookie = cookieStore.get("alifbaba_session");
-    if (!sessionCookie?.value) return null;
-    return JSON.parse(decodeURIComponent(sessionCookie.value));
-  } catch {
-    return null;
-  }
-}
-
 export default async function Home() {
-  // Check if user is already logged in via cookie
-  const cookieStore = await cookies();
-  const session = parseSessionFromCookie(cookieStore);
+  // Check if user is already logged in via encrypted HttpOnly cookie
+  const session = await getServerSession();
 
   // If logged in, redirect client-side based on role
   // We'll let the client handle this since we can't use redirect() with cookies properly

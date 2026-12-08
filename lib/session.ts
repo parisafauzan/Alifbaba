@@ -1,19 +1,21 @@
-// Simple session management using localStorage (client) and cookies (server)
-// No Supabase Auth - just checking profiles table for login
+// Client-side UI session state helper
+// NOTE: Authoritative authentication & RBAC/ABAC session is stored in an
+// HttpOnly AES-256-GCM encrypted cookie managed exclusively by server APIs.
 
-const SESSION_KEY = "alifbaba_session";
+const SESSION_KEY = "alifbaba_session_ui";
 
 export interface SessionData {
   userId: string;
   username: string;
   role: "student" | "teacher" | "superadmin";
   email: string | null;
+  teacherId?: string | null;
+  authMethod?: "password" | "oidc";
 }
 
-// Client-side session management
 export function getSession(): SessionData | null {
   if (typeof window === "undefined") return null;
-  
+
   try {
     const session = localStorage.getItem(SESSION_KEY);
     if (!session) return null;
@@ -25,36 +27,12 @@ export function getSession(): SessionData | null {
 
 export function setSession(data: SessionData): void {
   if (typeof window === "undefined") return;
-  
   localStorage.setItem(SESSION_KEY, JSON.stringify(data));
-  // Also set a cookie for middleware to read
-  document.cookie = `${SESSION_KEY}=${encodeURIComponent(JSON.stringify(data))}; path=/; max-age=604800; SameSite=Lax`;
 }
 
 export function clearSession(): void {
   if (typeof window === "undefined") return;
-  
   localStorage.removeItem(SESSION_KEY);
-  // Clear the cookie
-  document.cookie = `${SESSION_KEY}=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT`;
-}
-
-// Parse session from cookie string (for server/middleware)
-export function parseSessionFromCookie(cookieHeader: string): SessionData | null {
-  try {
-    const cookies = cookieHeader.split(";").reduce((acc, cookie) => {
-      const [key, value] = cookie.trim().split("=");
-      if (key && value) {
-        acc[key] = value;
-      }
-      return acc;
-    }, {} as Record<string, string>);
-
-    const sessionCookie = cookies[SESSION_KEY];
-    if (!sessionCookie) return null;
-
-    return JSON.parse(decodeURIComponent(sessionCookie)) as SessionData;
-  } catch {
-    return null;
-  }
+  // Clean up any legacy client-written cookie if present
+  document.cookie = `alifbaba_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT`;
 }
