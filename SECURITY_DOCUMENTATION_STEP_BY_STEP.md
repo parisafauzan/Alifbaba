@@ -174,6 +174,15 @@ Untuk memfasilitasi autentikasi standar industri tanpa ketergantungan pada konfi
 4. **Antarmuka Audit & Verifikasi (`components/admin/security-center.tsx`):**
    * Pada halaman `/admin` ditambahkan tab ke-5 **Keamanan & Audit** khusus `superadmin` untuk melihat Live Audit Trail, memfilter keputusan `ALLOW`/`DENY`, memverifikasi keutuhan rantai SHA-256, melihat matriks RBAC, serta menguji langsung enkripsi `AES-256-GCM` & `scrypt`.
 
+### 6.3 Perlindungan terhadap Clickjacking
+1. **Menambahkan HTTP security headers (`next.config.mjs`):**
+   * Header `Content-Security-Policy` dengan direktif `frame-ancestors 'none'` melarang halaman aplikasi ditampilkan di dalam frame oleh situs lain.
+   * Header `X-Frame-Options: DENY` ditambahkan sebagai perlindungan tambahan untuk browser lama yang belum mendukung direktif `frame-ancestors`.
+   * Aturan diterapkan ke seluruh path aplikasi melalui konfigurasi `headers()` Next.js.
+2. **Pengujian:**
+   * Jalankan aplikasi, lalu periksa respons halaman melalui tab **Network** pada Developer Tools browser.
+   * Pastikan respons memiliki `Content-Security-Policy: frame-ancestors 'none'` dan `X-Frame-Options: DENY`. Pengujian ini memastikan browser menerima instruksi agar halaman tidak dapat dimuat di dalam frame.
+
 ---
 
 ## 7. Panduan Pengujian & Demo Lokal (Step-by-Step)
